@@ -35,7 +35,7 @@ cd mos && npm run dev
 
 ## Key Conventions
 
-- `@/` alias points to `mos/src/` in vitest config
+- Vitest runs `shared`, `sds` and `mos` as separate projects; `@/` resolves to each app's own `src/`
 - Supabase auth with RLS policies on all tables
 - Login pages use `window.location.href` (not `router.push`) for hard navigation after auth
 - LLM provider set via `LLM_PROVIDER` env var (`claude` or `openai`, defaults to `claude`)
