@@ -1,45 +1,24 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import Anthropic from '@anthropic-ai/sdk';
+import { chat as llmChat } from '@arc/llm';
 import type { Node } from '@arc/types';
 import type { NodeWithEdges } from '@/lib/graph/engine';
 import { getNodeWithEdges, getConnections } from '@/lib/graph/engine';
 import { hybridSearch } from '@/lib/search/hybrid';
 
 // ---------------------------------------------------------------------------
-// Simple chat completion wrapper
+// LLM access
 // ---------------------------------------------------------------------------
 
-const CLAUDE_MODEL = 'claude-sonnet-4-5-20250929';
-const MAX_TOKENS = 4096;
-
 /**
- * Minimal chat-completion wrapper around the Anthropic SDK.
- * Unlike the evaluator interface in @arc/llm (which is SDS-specific), this
- * provides a general-purpose system+user prompt -> text response.
+ * Runs a prompt through the shared @arc/llm chat abstraction, so provider
+ * selection (LLM_PROVIDER), timeouts and retries match the rest of Arc.
  */
 async function chat(systemPrompt: string, userPrompt: string): Promise<string> {
-  const apiKey = process.env.ANTHROPIC_API_KEY;
-  if (!apiKey) {
-    throw new Error(
-      'ANTHROPIC_API_KEY is required for summarization. Set the environment variable.',
-    );
+  const text = await llmChat(systemPrompt, userPrompt);
+  if (!text.trim()) {
+    throw new Error('LLM returned no text content.');
   }
-
-  const client = new Anthropic({ apiKey });
-
-  const response = await client.messages.create({
-    model: CLAUDE_MODEL,
-    max_tokens: MAX_TOKENS,
-    system: systemPrompt,
-    messages: [{ role: 'user', content: userPrompt }],
-  });
-
-  const textBlock = response.content.find((block) => block.type === 'text');
-  if (!textBlock || textBlock.type !== 'text') {
-    throw new Error('Claude returned no text content.');
-  }
-
-  return textBlock.text;
+  return text;
 }
 
 // ---------------------------------------------------------------------------

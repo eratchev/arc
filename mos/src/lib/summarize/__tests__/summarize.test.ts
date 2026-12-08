@@ -4,12 +4,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // Mocks
 // ---------------------------------------------------------------------------
 
-const mockMessagesCreate = vi.fn();
+const mockChat = vi.fn();
 
-vi.mock('@anthropic-ai/sdk', () => ({
-  default: vi.fn().mockImplementation(function () {
-    return { messages: { create: mockMessagesCreate } };
-  }),
+vi.mock('@arc/llm', () => ({
+  chat: (...args: unknown[]) => mockChat(...args),
 }));
 
 vi.mock('@/lib/graph/engine', () => ({
@@ -75,36 +73,29 @@ function makeNodeWithEdges(overrides: Partial<NodeWithEdges> = {}): NodeWithEdge
 const mockSupabase = {} as Parameters<typeof whatDoIKnow>[0];
 
 // ---------------------------------------------------------------------------
-// chat() — tested indirectly through summarizeNode
+// LLM access goes through the shared @arc/llm chat abstraction
 // ---------------------------------------------------------------------------
 
-describe('chat() (via summarizeNode)', () => {
+describe('LLM calls (via summarizeNode)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    delete process.env.ANTHROPIC_API_KEY;
   });
 
-  it('throws when ANTHROPIC_API_KEY is not set', async () => {
-    await expect(summarizeNode(makeNodeWithEdges())).rejects.toThrow(
-      'ANTHROPIC_API_KEY is required for summarization',
-    );
-  });
-
-  it('throws when Claude returns no text content', async () => {
-    process.env.ANTHROPIC_API_KEY = 'test-key';
-    mockMessagesCreate.mockResolvedValue({ content: [{ type: 'tool_use', id: 'x' }] });
-    await expect(summarizeNode(makeNodeWithEdges())).rejects.toThrow(
-      'Claude returned no text content.',
-    );
-  });
-
-  it('returns the text content from Claude', async () => {
-    process.env.ANTHROPIC_API_KEY = 'test-key';
-    mockMessagesCreate.mockResolvedValue({
-      content: [{ type: 'text', text: 'A summary of caching.' }],
-    });
+  it('delegates to @arc/llm chat with a system and user prompt', async () => {
+    mockChat.mockResolvedValue('A summary of caching.');
     const result = await summarizeNode(makeNodeWithEdges());
     expect(result).toBe('A summary of caching.');
+    expect(mockChat).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('Caching'));
+  });
+
+  it('throws when the LLM returns no text', async () => {
+    mockChat.mockResolvedValue('   ');
+    await expect(summarizeNode(makeNodeWithEdges())).rejects.toThrow('LLM returned no text content.');
+  });
+
+  it('propagates provider errors', async () => {
+    mockChat.mockRejectedValue(new Error('provider down'));
+    await expect(summarizeNode(makeNodeWithEdges())).rejects.toThrow('provider down');
   });
 });
 
@@ -115,13 +106,10 @@ describe('chat() (via summarizeNode)', () => {
 describe('summarizeNode', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    process.env.ANTHROPIC_API_KEY = 'test-key';
   });
 
-  it('calls Claude with node and edge context', async () => {
-    mockMessagesCreate.mockResolvedValue({
-      content: [{ type: 'text', text: 'Summary text.' }],
-    });
+  it('calls the LLM with node and edge context', async () => {
+    mockChat.mockResolvedValue('Summary text.');
 
     const nwe = makeNodeWithEdges({
       edges: [makeEdge()],
@@ -130,10 +118,10 @@ describe('summarizeNode', () => {
 
     await summarizeNode(nwe);
 
-    expect(mockMessagesCreate).toHaveBeenCalledOnce();
-    const call = mockMessagesCreate.mock.calls[0][0];
-    expect(call.messages[0].content).toContain('Caching');
-    expect(call.messages[0].content).toContain('Redis');
+    expect(mockChat).toHaveBeenCalledOnce();
+    const userPrompt = mockChat.mock.calls[0][1] as string;
+    expect(userPrompt).toContain('Caching');
+    expect(userPrompt).toContain('Redis');
   });
 });
 
@@ -144,7 +132,6 @@ describe('summarizeNode', () => {
 describe('whatDoIKnow', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    process.env.ANTHROPIC_API_KEY = 'test-key';
   });
 
   it('returns early message when no nodes found', async () => {
@@ -152,23 +139,21 @@ describe('whatDoIKnow', () => {
     const result = await whatDoIKnow(mockSupabase, 'u1', 'distributed tracing');
     expect(result).toContain('distributed tracing');
     expect(result).toContain("don't have any nodes");
-    expect(mockMessagesCreate).not.toHaveBeenCalled();
+    expect(mockChat).not.toHaveBeenCalled();
   });
 
-  it('calls Claude with search results when nodes found', async () => {
+  it('calls the LLM with search results when nodes found', async () => {
     vi.mocked(hybridSearch).mockResolvedValue([
       { node: makeNode(), score: 0.9, source: 'hybrid' },
     ]);
-    mockMessagesCreate.mockResolvedValue({
-      content: [{ type: 'text', text: 'Here is what you know about caching.' }],
-    });
+    mockChat.mockResolvedValue('Here is what you know about caching.');
 
     const result = await whatDoIKnow(mockSupabase, 'u1', 'caching');
 
-    expect(mockMessagesCreate).toHaveBeenCalledOnce();
-    const call = mockMessagesCreate.mock.calls[0][0];
-    expect(call.messages[0].content).toContain('caching');
-    expect(call.messages[0].content).toContain('Caching');
+    expect(mockChat).toHaveBeenCalledOnce();
+    const userPrompt = mockChat.mock.calls[0][1] as string;
+    expect(userPrompt).toContain('caching');
+    expect(userPrompt).toContain('Caching');
     expect(result).toBe('Here is what you know about caching.');
   });
 });
@@ -180,7 +165,6 @@ describe('whatDoIKnow', () => {
 describe('generateCribSheet', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    process.env.ANTHROPIC_API_KEY = 'test-key';
   });
 
   it('throws when node not found', async () => {
@@ -190,7 +174,7 @@ describe('generateCribSheet', () => {
     );
   });
 
-  it('calls Claude with graph context and returns crib sheet', async () => {
+  it('calls the LLM with graph context and returns crib sheet', async () => {
     const root = makeNodeWithEdges();
     const neighbor = makeNodeWithEdges({ node: makeNode({ id: 'n2', title: 'Redis', slug: 'redis' }) });
 
@@ -202,16 +186,14 @@ describe('generateCribSheet', () => {
       { edge: makeEdge(), node: makeNode({ id: 'n2', title: 'Redis', slug: 'redis' }), depth: 1 },
     ]);
 
-    mockMessagesCreate.mockResolvedValue({
-      content: [{ type: 'text', text: '## Overview\nCaching is important.' }],
-    });
+    mockChat.mockResolvedValue('## Overview\nCaching is important.');
 
     const result = await generateCribSheet(mockSupabase, 'u1', 'n1');
 
-    expect(mockMessagesCreate).toHaveBeenCalledOnce();
-    const call = mockMessagesCreate.mock.calls[0][0];
-    expect(call.messages[0].content).toContain('Central Node');
-    expect(call.messages[0].content).toContain('Caching');
+    expect(mockChat).toHaveBeenCalledOnce();
+    const userPrompt = mockChat.mock.calls[0][1] as string;
+    expect(userPrompt).toContain('Central Node');
+    expect(userPrompt).toContain('Caching');
     expect(result).toContain('## Overview');
   });
 
@@ -224,14 +206,12 @@ describe('generateCribSheet', () => {
       { edge: makeEdge({ id: 'e2' }), node: makeNode({ id: 'n3', title: 'Memcached', slug: 'memcached' }), depth: 2 },
     ]);
 
-    mockMessagesCreate.mockResolvedValue({
-      content: [{ type: 'text', text: 'Crib sheet content.' }],
-    });
+    mockChat.mockResolvedValue('Crib sheet content.');
 
     await generateCribSheet(mockSupabase, 'u1', 'n1');
 
-    const call = mockMessagesCreate.mock.calls[0][0];
-    expect(call.messages[0].content).toContain('Extended Network');
-    expect(call.messages[0].content).toContain('Memcached');
+    const userPrompt = mockChat.mock.calls[0][1] as string;
+    expect(userPrompt).toContain('Extended Network');
+    expect(userPrompt).toContain('Memcached');
   });
 });
