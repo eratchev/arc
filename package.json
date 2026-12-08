@@ -11,6 +11,8 @@
     "dev:mos": "npm -w mos run dev",
     "build:sds": "npm -w sds run build",
     "build:mos": "npm -w mos run build",
+    "typecheck": "tsc --noEmit -p sds && tsc --noEmit -p mos",
+    "lint": "npm run lint -w sds -w mos",
     "db:generate": "npm -w @arc/db run generate",
     "db:migrate": "npm -w @arc/db run migrate",
     "db:seed": "npm -w @arc/db run seed",
