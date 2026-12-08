@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Track all supabase operations
-let operations: { schema: string; table: string; op: string; args?: unknown }[];
+let operations: { schema: string; table: string; op: string; args?: unknown; opts?: unknown }[];
 let mockData: Record<string, unknown>;
 
 vi.mock('@supabase/supabase-js', () => ({
@@ -10,7 +10,7 @@ vi.mock('@supabase/supabase-js', () => ({
       const chain: Record<string, unknown> = {};
 
       chain.upsert = vi.fn().mockImplementation((data: unknown, opts: unknown) => {
-        operations.push({ schema: schemaName, table: tableName, op: 'upsert', args: data });
+        operations.push({ schema: schemaName, table: tableName, op: 'upsert', args: data, opts });
         return chain;
       });
       chain.insert = vi.fn().mockImplementation((data: unknown) => {
@@ -38,9 +38,12 @@ vi.mock('@supabase/supabase-js', () => ({
         return Promise.resolve({ data: null, error: null });
       });
 
-      // For upsert without select().single() (ignoreDuplicates)
-      chain.then = vi.fn().mockImplementation((resolve: (v: unknown) => void) =>
-        resolve({ data: null, error: null }));
+      // Awaiting the chain directly (upsert/select without .single())
+      chain.then = vi.fn().mockImplementation((resolve: (v: unknown) => void) => {
+        const queue = mockData[`${schemaName}.${tableName}.then`] as unknown[] | undefined;
+        if (queue && queue.length > 0) return resolve(queue.shift());
+        return resolve({ data: null, error: null });
+      });
 
       return chain;
     }
@@ -96,11 +99,11 @@ describe('syncSessionToMOS', () => {
 
   it('creates session node and concept nodes', async () => {
     // Session node upsert → returns id
-    mockData['mos.nodes.single'] = [
-      { data: { id: 'sn1' }, error: null },
-      // Concept nodes
-      { data: { id: 'cn1' }, error: null },
-      { data: { id: 'cn2' }, error: null },
+    mockData['mos.nodes.single'] = [{ data: { id: 'sn1' }, error: null }];
+    // Concept inserts (ignoreDuplicates) → newly created rows
+    mockData['mos.nodes.then'] = [
+      { data: [{ id: 'cn1' }], error: null },
+      { data: [{ id: 'cn2' }], error: null },
     ];
 
     // Edge sync checks → not synced
@@ -123,10 +126,10 @@ describe('syncSessionToMOS', () => {
   });
 
   it('skips edge creation when sync already exists', async () => {
-    mockData['mos.nodes.single'] = [
-      { data: { id: 'sn1' }, error: null },
-      { data: { id: 'cn1' }, error: null },
-      { data: { id: 'cn2' }, error: null },
+    mockData['mos.nodes.single'] = [{ data: { id: 'sn1' }, error: null }];
+    mockData['mos.nodes.then'] = [
+      { data: [{ id: 'cn1' }], error: null },
+      { data: [{ id: 'cn2' }], error: null },
     ];
 
     // Edge sync checks → already synced
@@ -141,5 +144,79 @@ describe('syncSessionToMOS', () => {
     // No edge inserts should have happened
     const edgeInserts = operations.filter((o) => o.schema === 'mos' && o.table === 'edges' && o.op === 'insert');
     expect(edgeInserts).toHaveLength(0);
+  });
+
+  it('reuses an existing concept node without overwriting user edits', async () => {
+    mockData['mos.nodes.single'] = [{ data: { id: 'sn1' }, error: null }];
+    // Insert ignored on (user_id, slug) conflict → no rows; then look up existing
+    mockData['mos.nodes.then'] = [
+      { data: [], error: null },
+      { data: [{ id: 'cn2' }], error: null },
+    ];
+    mockData['mos.nodes.maybeSingle'] = [{ data: { id: 'user-edited-cache' }, error: null }];
+    mockData['mos.edges.single'] = [
+      { data: { id: 'e1' }, error: null },
+      { data: { id: 'e2' }, error: null },
+    ];
+
+    const result = await syncSessionToMOS(session, evaluation);
+
+    expect(result!.conceptNodeIds).toEqual(['user-edited-cache', 'cn2']);
+    const conceptWrites = operations.filter(
+      (o) => o.schema === 'mos' && o.table === 'nodes' && (o.args as { type: string }).type === 'concept',
+    );
+    expect(conceptWrites).toHaveLength(2);
+    for (const w of conceptWrites) {
+      expect(w.opts).toMatchObject({ onConflict: 'user_id,slug', ignoreDuplicates: true });
+    }
+  });
+
+  it('records edge syncs against the concept node, not the edge id', async () => {
+    mockData['mos.nodes.single'] = [{ data: { id: 'sn1' }, error: null }];
+    mockData['mos.nodes.then'] = [
+      { data: [{ id: 'cn1' }], error: null },
+      { data: [{ id: 'cn2' }], error: null },
+    ];
+    mockData['mos.edges.single'] = [
+      { data: { id: 'e1' }, error: null },
+      { data: { id: 'e2' }, error: null },
+    ];
+
+    await syncSessionToMOS(session, evaluation);
+
+    const edgeSyncs = operations.filter(
+      (o) => o.table === 'mos_sync' && (o.args as { source_type: string }).source_type === 'edge',
+    );
+    expect(edgeSyncs.map((o) => (o.args as { mos_node_id: string }).mos_node_id)).toEqual(['cn1', 'cn2']);
+  });
+
+  it('throws when the session node cannot be written', async () => {
+    mockData['mos.nodes.single'] = [{ data: null, error: { message: 'permission denied' } }];
+    await expect(syncSessionToMOS(session, evaluation)).rejects.toMatchObject({
+      message: 'permission denied',
+    });
+  });
+
+  it('throws when recording a sync row fails', async () => {
+    mockData['mos.nodes.single'] = [{ data: { id: 'sn1' }, error: null }];
+    mockData['sds.mos_sync.then'] = [{ data: null, error: { message: 'mos_sync write failed' } }];
+    await expect(syncSessionToMOS(session, evaluation)).rejects.toMatchObject({
+      message: 'mos_sync write failed',
+    });
+  });
+
+  it('throws when an edge insert fails', async () => {
+    mockData['mos.nodes.single'] = [{ data: { id: 'sn1' }, error: null }];
+    mockData['mos.nodes.then'] = [{ data: [{ id: 'cn1' }], error: null }];
+    mockData['mos.edges.single'] = [{ data: null, error: { message: 'edge owner mismatch' } }];
+    await expect(
+      syncSessionToMOS(session, { ...evaluation, components_found: ['Cache'] }),
+    ).rejects.toMatchObject({ message: 'edge owner mismatch' });
+  });
+
+  it('skips components whose name produces an empty slug', async () => {
+    mockData['mos.nodes.single'] = [{ data: { id: 'sn1' }, error: null }];
+    const result = await syncSessionToMOS(session, { ...evaluation, components_found: ['!!!'] });
+    expect(result!.conceptNodeIds).toEqual([]);
   });
 });

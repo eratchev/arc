@@ -1,10 +1,76 @@
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+
+type SyncSourceType = 'session' | 'concept' | 'edge';
+
+/** Record an SDS -> MOS mapping; a no-op if it already exists. */
+async function recordSync(
+  admin: SupabaseClient,
+  sessionId: string,
+  mosNodeId: string,
+  sourceType: SyncSourceType,
+  sourceKey: string,
+): Promise<void> {
+  const { error } = await admin
+    .schema('sds')
+    .from('mos_sync')
+    .upsert(
+      {
+        session_id: sessionId,
+        mos_node_id: mosNodeId,
+        source_type: sourceType,
+        source_key: sourceKey,
+      },
+      { onConflict: 'session_id,source_type,source_key', ignoreDuplicates: true },
+    );
+  if (error) throw error;
+}
+
+/**
+ * Return the id of the user's concept node for `slug`, creating it if needed.
+ * An existing node is left untouched so titles, types and metadata the user
+ * edited in MOS are never overwritten by a sync.
+ */
+async function findOrCreateConceptNode(
+  admin: SupabaseClient,
+  userId: string,
+  slug: string,
+  title: string,
+): Promise<string> {
+  const { data: inserted, error: insertError } = await admin
+    .schema('mos')
+    .from('nodes')
+    .upsert(
+      {
+        user_id: userId,
+        type: 'concept',
+        slug,
+        title,
+        metadata: { source: 'sds', auto_created: true },
+      },
+      { onConflict: 'user_id,slug', ignoreDuplicates: true },
+    )
+    .select('id');
+  if (insertError) throw insertError;
+  if (inserted && inserted.length > 0) return inserted[0].id as string;
+
+  const { data: existing, error: lookupError } = await admin
+    .schema('mos')
+    .from('nodes')
+    .select('id')
+    .eq('user_id', userId)
+    .eq('slug', slug)
+    .maybeSingle();
+  if (lookupError) throw lookupError;
+  if (!existing) throw new Error(`Concept node ${slug} neither inserted nor found`);
+  return existing.id as string;
+}
 
 /**
  * Sync an evaluated SDS session into the MOS knowledge graph.
  * Uses the service role client to bypass RLS (system operation).
  *
  * Called after evaluation completes. Idempotent via sds.mos_sync UNIQUE constraint.
+ * Throws on any database error so the caller can log a failed sync.
  */
 export async function syncSessionToMOS(session: {
   id: string;
@@ -36,7 +102,7 @@ export async function syncSessionToMOS(session: {
   const sessionSlug = `sds-session-${session.id}`;
 
   // 1. Upsert session note node in MOS
-  const { data: sessionNode } = await admin
+  const { data: sessionNode, error: sessionError } = await admin
     .schema('mos')
     .from('nodes')
     .upsert(
@@ -66,21 +132,10 @@ export async function syncSessionToMOS(session: {
     .select('id')
     .single();
 
-  if (!sessionNode) return null;
+  if (sessionError) throw sessionError;
+  if (!sessionNode) throw new Error(`Session node ${sessionSlug} was not returned`);
 
-  // Record sync
-  await admin
-    .schema('sds')
-    .from('mos_sync')
-    .upsert(
-      {
-        session_id: session.id,
-        mos_node_id: sessionNode.id,
-        source_type: 'session',
-        source_key: session.id,
-      },
-      { onConflict: 'session_id,source_type,source_key', ignoreDuplicates: true },
-    );
+  await recordSync(admin, session.id, sessionNode.id, 'session', session.id);
 
   // 2. Upsert concept nodes for each component found
   const conceptNodeIds: string[] = [];
@@ -90,44 +145,23 @@ export async function syncSessionToMOS(session: {
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '');
 
-    const { data: conceptNode } = await admin
-      .schema('mos')
-      .from('nodes')
-      .upsert(
-        {
-          user_id: session.user_id,
-          type: 'concept',
-          slug: conceptSlug,
-          title: component,
-          metadata: { source: 'sds', auto_created: true },
-        },
-        { onConflict: 'user_id,slug' },
-      )
-      .select('id')
-      .single();
+    if (!conceptSlug) continue;
 
-    if (!conceptNode) continue;
-    conceptNodeIds.push(conceptNode.id);
+    const conceptNodeId = await findOrCreateConceptNode(
+      admin,
+      session.user_id,
+      conceptSlug,
+      component,
+    );
+    conceptNodeIds.push(conceptNodeId);
 
-    // Record concept sync
-    await admin
-      .schema('sds')
-      .from('mos_sync')
-      .upsert(
-        {
-          session_id: session.id,
-          mos_node_id: conceptNode.id,
-          source_type: 'concept',
-          source_key: conceptSlug,
-        },
-        { onConflict: 'session_id,source_type,source_key', ignoreDuplicates: true },
-      );
+    await recordSync(admin, session.id, conceptNodeId, 'concept', conceptSlug);
 
     // 3. Create practiced_at edge
     const edgeKey = `${sessionSlug}::${conceptSlug}`;
 
     // Check if edge sync already exists
-    const { data: existingSync } = await admin
+    const { data: existingSync, error: existingSyncError } = await admin
       .schema('sds')
       .from('mos_sync')
       .select('id')
@@ -135,17 +169,18 @@ export async function syncSessionToMOS(session: {
       .eq('source_type', 'edge')
       .eq('source_key', edgeKey)
       .maybeSingle();
+    if (existingSyncError) throw existingSyncError;
 
     if (!existingSync) {
       const weight = evaluation.component_score / 100;
 
-      const { data: edge } = await admin
+      const { error: edgeError } = await admin
         .schema('mos')
         .from('edges')
         .insert({
           user_id: session.user_id,
           source_id: sessionNode.id,
-          target_id: conceptNode.id,
+          target_id: conceptNodeId,
           edge_type: 'practiced_at',
           weight,
           metadata: {
@@ -156,20 +191,11 @@ export async function syncSessionToMOS(session: {
         .select('id')
         .single();
 
-      if (edge) {
-        await admin
-          .schema('sds')
-          .from('mos_sync')
-          .upsert(
-            {
-              session_id: session.id,
-              mos_node_id: edge.id,
-              source_type: 'edge',
-              source_key: edgeKey,
-            },
-            { onConflict: 'session_id,source_type,source_key', ignoreDuplicates: true },
-          );
-      }
+      if (edgeError) throw edgeError;
+
+      // mos_node_id references mos.nodes, so edge rows point at the concept
+      // node the edge leads to; the edge itself is identified by source_key.
+      await recordSync(admin, session.id, conceptNodeId, 'edge', edgeKey);
     }
   }
 

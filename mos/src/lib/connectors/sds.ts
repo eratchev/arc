@@ -211,7 +211,8 @@ export async function syncSessionToMOS(
 
     edgeIds.push(edge.id);
 
-    await recordSync(adminClient, session.id, edge.id, 'edge', edgeKey);
+    // mos_node_id references mos.nodes, so point at the concept the edge leads to.
+    await recordSync(adminClient, session.id, conceptNode.id, 'edge', edgeKey);
   }
 
   return {

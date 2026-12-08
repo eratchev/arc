@@ -97,6 +97,24 @@ describe('syncSessionToMOS', () => {
     expect(mockCreateEdge).toHaveBeenCalledTimes(2);
   });
 
+  it('records edge syncs against the concept node (mos_node_id references mos.nodes)', async () => {
+    mockCreateNode
+      .mockResolvedValueOnce({ id: 'sn1' })
+      .mockResolvedValueOnce({ id: 'cn1' })
+      .mockResolvedValueOnce({ id: 'cn2' });
+    mockCreateEdge.mockResolvedValueOnce({ id: 'e1' }).mockResolvedValueOnce({ id: 'e2' });
+
+    const admin = createMockAdminClient();
+    const chain = (admin as unknown as { _chain: Record<string, ReturnType<typeof vi.fn>> })._chain;
+
+    await syncSessionToMOS(admin, session, evaluation);
+
+    const edgeSyncRows = chain.upsert.mock.calls
+      .map(([row]) => row as { source_type: string; mos_node_id: string })
+      .filter((row) => row.source_type === 'edge');
+    expect(edgeSyncRows.map((r) => r.mos_node_id)).toEqual(['cn1', 'cn2']);
+  });
+
   it('skips already-synced concepts', async () => {
     const sessionNode = { id: 'sn1' };
     mockCreateNode.mockResolvedValueOnce(sessionNode);
