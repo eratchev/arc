@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { parseEvaluationResponse, validateScores } from '../parse';
+import { parseEvaluationResponse, validateScores, computeOverallScore } from '../parse';
 import type { LLMEvaluationOutput } from '../types';
 
+// overall_score is derived server-side: 80*.30 + 70*.25 + 65*.25 + 60*.20 = 69.75 -> 70
 const validOutput: LLMEvaluationOutput = {
-  overall_score: 75,
+  overall_score: 70,
   component_score: 80,
   scaling_score: 70,
   reliability_score: 65,
@@ -43,19 +44,29 @@ describe('parseEvaluationResponse', () => {
   });
 
   it('throws when a numeric field is missing', () => {
-    const { overall_score: _, ...missing } = validOutput;
-    expect(() => parseEvaluationResponse(JSON.stringify(missing))).toThrow('overall_score');
+    const { component_score: _, ...missing } = validOutput;
+    expect(() => parseEvaluationResponse(JSON.stringify(missing))).toThrow('component_score');
   });
 
   it('throws when a numeric field is NaN', () => {
-    const bad = { ...validOutput, overall_score: NaN };
+    const bad = { ...validOutput, scaling_score: NaN };
     // NaN serializes to null in JSON
-    expect(() => parseEvaluationResponse(JSON.stringify(bad))).toThrow('overall_score');
+    expect(() => parseEvaluationResponse(JSON.stringify(bad))).toThrow('scaling_score');
   });
 
   it('throws when a numeric field is a string', () => {
-    const bad = { ...validOutput, overall_score: 'high' };
-    expect(() => parseEvaluationResponse(JSON.stringify(bad))).toThrow('overall_score');
+    const bad = { ...validOutput, tradeoff_score: 'high' };
+    expect(() => parseEvaluationResponse(JSON.stringify(bad))).toThrow('tradeoff_score');
+  });
+
+  it('ignores the overall_score reported by the LLM and computes it from the dimensions', () => {
+    const tampered = { ...validOutput, overall_score: 100 };
+    expect(parseEvaluationResponse(JSON.stringify(tampered)).overall_score).toBe(70);
+  });
+
+  it('does not require overall_score in the LLM response', () => {
+    const { overall_score: _, ...withoutOverall } = validOutput;
+    expect(parseEvaluationResponse(JSON.stringify(withoutOverall))).toEqual(validOutput);
   });
 
   it('throws when an array field is missing', () => {
@@ -92,5 +103,32 @@ describe('validateScores', () => {
 
   it('throws when a score exceeds 100', () => {
     expect(() => validateScores({ ...validOutput, scaling_score: 101 })).toThrow('out of range');
+  });
+
+  it('throws when a score is not an integer', () => {
+    expect(() => validateScores({ ...validOutput, reliability_score: 72.5 })).toThrow('integer');
+  });
+});
+
+describe('computeOverallScore', () => {
+  it('weights component 30%, scaling 25%, reliability 25%, trade-offs 20%', () => {
+    expect(
+      computeOverallScore({ component_score: 100, scaling_score: 0, reliability_score: 0, tradeoff_score: 0 }),
+    ).toBe(30);
+    expect(
+      computeOverallScore({ component_score: 0, scaling_score: 0, reliability_score: 0, tradeoff_score: 100 }),
+    ).toBe(20);
+  });
+
+  it('rounds to the nearest integer', () => {
+    expect(
+      computeOverallScore({ component_score: 80, scaling_score: 70, reliability_score: 65, tradeoff_score: 60 }),
+    ).toBe(70);
+  });
+
+  it('stays within 0-100 for boundary inputs', () => {
+    const all = (v: number) => ({ component_score: v, scaling_score: v, reliability_score: v, tradeoff_score: v });
+    expect(computeOverallScore(all(0))).toBe(0);
+    expect(computeOverallScore(all(100))).toBe(100);
   });
 });

@@ -8,6 +8,7 @@ import type {
 } from './types';
 import { SYSTEM_PROMPT, buildEvaluationPrompt } from './prompt';
 import { parseEvaluationResponse, validateScores } from './parse';
+import { LLM_CLIENT_OPTIONS } from './config';
 
 const MODEL = 'claude-sonnet-4-5-20250929';
 const MAX_TOKENS = 4096;
@@ -25,7 +26,7 @@ export class ClaudeEvaluator implements EvaluatorProvider {
         'ANTHROPIC_API_KEY is required. Pass it explicitly or set the environment variable.',
       );
     }
-    this.client = new Anthropic({ apiKey: key });
+    this.client = new Anthropic({ apiKey: key, ...LLM_CLIENT_OPTIONS });
   }
 
   async evaluate(

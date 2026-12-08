@@ -8,7 +8,8 @@ export type {
 export { ClaudeEvaluator } from './claude';
 export { OpenAIEvaluator } from './openai';
 export { SYSTEM_PROMPT, buildEvaluationPrompt, EVAL_PROMPT_VERSION } from './prompt';
-export { parseEvaluationResponse, validateScores } from './parse';
+export { parseEvaluationResponse, validateScores, computeOverallScore } from './parse';
+export { LLM_CLIENT_OPTIONS, LLM_REQUEST_TIMEOUT_MS, LLM_MAX_RETRIES } from './config';
 export { chat } from './chat';
 export type { ChatOptions } from './chat';
 
