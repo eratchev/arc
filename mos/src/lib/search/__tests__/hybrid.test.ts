@@ -2,10 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Mock embeddings provider
 const mockEmbed = vi.fn();
+let embeddingConfigured = true;
 vi.mock('@arc/embeddings', () => ({
   createEmbeddingProvider: vi.fn().mockReturnValue({
     embed: (...args: unknown[]) => mockEmbed(...args),
   }),
+  isEmbeddingConfigured: () => embeddingConfigured,
 }));
 
 import { hybridSearch, searchNodes } from '../hybrid';
@@ -46,17 +48,62 @@ function createMockClient(options: {
   keywordChain.then = vi.fn().mockImplementation((resolve: (v: unknown) => void) =>
     resolve({ data: keywordData, error: keywordError }));
 
-  return {
-    rpc: vi.fn().mockResolvedValue({ data: rpcData, error: rpcError }),
-    schema: vi.fn().mockReturnValue({
-      from: vi.fn().mockReturnValue(keywordChain),
-    }),
-  } as unknown as Parameters<typeof hybridSearch>[0];
+  const rpc = vi.fn().mockResolvedValue({ data: rpcData, error: rpcError });
+  const schema = vi.fn().mockReturnValue({
+    from: vi.fn().mockReturnValue(keywordChain),
+    rpc,
+  });
+
+  return { client: { schema } as unknown as Parameters<typeof hybridSearch>[0], rpc, schema };
 }
 
 describe('hybridSearch', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    embeddingConfigured = true;
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  it('calls match_nodes in the core schema, scoped server-side to the caller', async () => {
+    mockEmbed.mockResolvedValue([0.1, 0.2]);
+    const { client, rpc, schema } = createMockClient({});
+
+    await hybridSearch(client, { query: 'test', userId: 'u1', limit: 5 });
+
+    expect(schema).toHaveBeenCalledWith('core');
+    expect(rpc).toHaveBeenCalledWith('match_nodes', {
+      query_embedding: [0.1, 0.2],
+      match_threshold: 0.5,
+      match_count: 5,
+    });
+  });
+
+  it('logs and falls back to keyword-only when the vector RPC errors', async () => {
+    mockEmbed.mockResolvedValue([0.1]);
+    const { client } = createMockClient({
+      rpcError: { message: 'function core.match_nodes does not exist' },
+      keywordData: [makeNode('k1')],
+    });
+
+    const results = await hybridSearch(client, { query: 'test', userId: 'u1' });
+
+    expect(results.map((r) => r.source)).toEqual(['keyword']);
+    expect(console.warn).toHaveBeenCalledWith(
+      expect.stringContaining('keyword-only'),
+      expect.anything(),
+    );
+  });
+
+  it('skips vector search quietly when no embedding provider is configured', async () => {
+    embeddingConfigured = false;
+    const { client, rpc } = createMockClient({ keywordData: [makeNode('k1')] });
+
+    const results = await hybridSearch(client, { query: 'test', userId: 'u1' });
+
+    expect(mockEmbed).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
+    expect(console.warn).not.toHaveBeenCalled();
+    expect(results).toHaveLength(1);
   });
 
   it('combines vector and keyword results', async () => {
@@ -67,7 +114,7 @@ describe('hybridSearch', () => {
       similarity: 0.9,
     };
 
-    const client = createMockClient({
+    const { client } = createMockClient({
       rpcData: [vectorRow],
       keywordData: [makeNode('k1')],
     });
@@ -83,7 +130,7 @@ describe('hybridSearch', () => {
   it('falls back to keyword-only when embedding fails', async () => {
     mockEmbed.mockRejectedValue(new Error('API key missing'));
 
-    const client = createMockClient({
+    const { client } = createMockClient({
       keywordData: [makeNode('k1')],
     });
 
@@ -99,7 +146,7 @@ describe('hybridSearch', () => {
   it('returns empty when no results from either source', async () => {
     mockEmbed.mockResolvedValue([0.1]);
 
-    const client = createMockClient({});
+    const { client } = createMockClient({});
 
     const results = await hybridSearch(client, {
       query: 'nonexistent',
