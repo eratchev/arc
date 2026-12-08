@@ -10,7 +10,8 @@ vi.mock('openai', () => {
   };
 });
 
-import { OpenAIEmbeddings, createEmbeddingProvider } from '../index';
+import OpenAI from 'openai';
+import { OpenAIEmbeddings, createEmbeddingProvider, isEmbeddingConfigured } from '../index';
 
 describe('OpenAIEmbeddings', () => {
   beforeEach(() => {
@@ -69,5 +70,26 @@ describe('createEmbeddingProvider', () => {
     process.env.OPENAI_API_KEY = 'test-key';
     const provider = createEmbeddingProvider('openai');
     expect(provider).toBeInstanceOf(OpenAIEmbeddings);
+  });
+});
+
+describe('OpenAIEmbeddings client options', () => {
+  it('sets an explicit timeout and retry budget', () => {
+    new OpenAIEmbeddings('test-key');
+    expect(OpenAI).toHaveBeenCalledWith(
+      expect.objectContaining({ timeout: expect.any(Number), maxRetries: expect.any(Number) }),
+    );
+  });
+});
+
+describe('isEmbeddingConfigured', () => {
+  it('is false without OPENAI_API_KEY', () => {
+    delete process.env.OPENAI_API_KEY;
+    expect(isEmbeddingConfigured()).toBe(false);
+  });
+
+  it('is true with OPENAI_API_KEY', () => {
+    process.env.OPENAI_API_KEY = 'k';
+    expect(isEmbeddingConfigured()).toBe(true);
   });
 });

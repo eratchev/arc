@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@/lib/supabase/server';
 import { updateNode } from '@/lib/graph/engine';
 import type { UpdateNodeInput } from '@/lib/graph/engine';
+import { syncNodeEmbedding } from '@/lib/search/embedNode';
 import type { NodeType } from '@arc/types';
 
 export async function PATCH(
@@ -48,6 +49,7 @@ export async function PATCH(
 
   try {
     const node = await updateNode(supabase, id, updates);
+    await syncNodeEmbedding(supabase, node);
     return NextResponse.json({ node });
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code;

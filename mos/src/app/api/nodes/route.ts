@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@/lib/supabase/server';
 import { createNode } from '@/lib/graph/engine';
+import { syncNodeEmbedding } from '@/lib/search/embedNode';
 
 export async function GET() {
   const supabase = await createServerClient();
@@ -46,6 +47,8 @@ export async function POST(request: NextRequest) {
     content: content ?? null,
     metadata: metadata ?? {},
   });
+
+  await syncNodeEmbedding(supabase, node);
 
   return NextResponse.json({ node }, { status: 201 });
 }

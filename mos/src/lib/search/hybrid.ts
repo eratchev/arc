@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Node } from '@arc/types';
-import { createEmbeddingProvider } from '@arc/embeddings';
+import { createEmbeddingProvider, isEmbeddingConfigured } from '@arc/embeddings';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -19,42 +19,9 @@ export interface SearchResult {
 }
 
 /**
- * Result shape returned by the `mos.match_nodes` RPC function.
- *
- * NOTE: This RPC function must be created via a Supabase migration:
- *
- *   CREATE OR REPLACE FUNCTION mos.match_nodes(
- *     query_embedding vector(1536),
- *     match_threshold float DEFAULT 0.5,
- *     match_count int DEFAULT 10,
- *     filter_user_id uuid DEFAULT NULL
- *   ) RETURNS TABLE (
- *     id uuid,
- *     user_id uuid,
- *     type text,
- *     slug text,
- *     title text,
- *     content text,
- *     summary text,
- *     metadata jsonb,
- *     created_at timestamptz,
- *     updated_at timestamptz,
- *     similarity float
- *   )
- *   LANGUAGE sql STABLE
- *   AS $$
- *     SELECT
- *       n.id, n.user_id, n.type, n.slug, n.title, n.content, n.summary,
- *       n.metadata, n.created_at, n.updated_at,
- *       1 - (e.embedding <=> query_embedding) AS similarity
- *     FROM core.embeddings e
- *     JOIN mos.nodes n ON n.id = e.entity_id
- *     WHERE e.entity_type = 'mos_node'
- *       AND (filter_user_id IS NULL OR n.user_id = filter_user_id)
- *       AND 1 - (e.embedding <=> query_embedding) > match_threshold
- *     ORDER BY e.embedding <=> query_embedding
- *     LIMIT match_count;
- *   $$;
+ * Row shape returned by `core.match_nodes` (see migration
+ * 0006_rls_and_search_hardening.sql). The function scopes results to
+ * auth.uid() itself, so no user filter is passed from the client.
  */
 interface VectorMatchRow {
   id: string;
@@ -77,14 +44,12 @@ interface VectorMatchRow {
 async function vectorSearch(
   supabase: SupabaseClient,
   queryEmbedding: number[],
-  userId: string,
   limit: number,
 ): Promise<SearchResult[]> {
-  const { data, error } = await supabase.rpc('match_nodes', {
+  const { data, error } = await supabase.schema('core').rpc('match_nodes', {
     query_embedding: queryEmbedding,
     match_threshold: 0.5,
     match_count: limit,
-    filter_user_id: userId,
   });
 
   if (error) throw error;
@@ -112,19 +77,8 @@ async function vectorSearch(
 // ---------------------------------------------------------------------------
 
 /**
- * Keyword search using the `search_vector` tsvector column on mos.nodes.
- *
- * NOTE: The `search_vector` column must be added via migration:
- *
- *   ALTER TABLE mos.nodes
- *     ADD COLUMN search_vector tsvector
- *     GENERATED ALWAYS AS (
- *       setweight(to_tsvector('english', coalesce(title, '')), 'A') ||
- *       setweight(to_tsvector('english', coalesce(content, '')), 'B') ||
- *       setweight(to_tsvector('english', coalesce(summary, '')), 'C')
- *     ) STORED;
- *
- *   CREATE INDEX idx_nodes_search ON mos.nodes USING gin(search_vector);
+ * Keyword search using the trigger-maintained `search_vector` tsvector column
+ * on mos.nodes.
  */
 async function keywordSearch(
   supabase: SupabaseClient,
@@ -165,7 +119,8 @@ const KEYWORD_WEIGHT = 0.3;
  * - Runs keyword search via Postgres full-text search
  * - Merges and deduplicates results with weighted scoring
  *
- * Falls back to keyword-only search if no embedding API key is configured.
+ * Falls back to keyword-only search if no embedding provider is configured,
+ * or (with a logged warning) if embedding or the vector RPC fails.
  */
 export async function hybridSearch(
   supabase: SupabaseClient,
@@ -173,14 +128,15 @@ export async function hybridSearch(
 ): Promise<SearchResult[]> {
   const { query, userId, limit = 20 } = options;
 
-  // Attempt vector search — fall back to keyword-only if embedding fails
   let vectorResults: SearchResult[] = [];
-  try {
-    const embeddings = createEmbeddingProvider('openai');
-    const queryEmbedding = await embeddings.embed(query);
-    vectorResults = await vectorSearch(supabase, queryEmbedding, userId, limit);
-  } catch {
-    // No embedding API key or service unavailable — keyword-only fallback
+  if (isEmbeddingConfigured()) {
+    try {
+      const embeddings = createEmbeddingProvider('openai');
+      const queryEmbedding = await embeddings.embed(query);
+      vectorResults = await vectorSearch(supabase, queryEmbedding, limit);
+    } catch (err) {
+      console.warn('Vector search failed; using keyword-only results:', err);
+    }
   }
 
   const keywordResults = await keywordSearch(supabase, query, userId, limit);

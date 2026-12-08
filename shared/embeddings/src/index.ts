@@ -14,7 +14,11 @@ export class OpenAIEmbeddings implements EmbeddingProvider {
   readonly provider = 'openai';
 
   constructor(apiKey?: string) {
-    this.client = new OpenAI({ apiKey: apiKey ?? process.env.OPENAI_API_KEY });
+    this.client = new OpenAI({
+      apiKey: apiKey ?? process.env.OPENAI_API_KEY,
+      timeout: 15_000,
+      maxRetries: 2,
+    });
   }
 
   async embed(text: string): Promise<number[]> {
@@ -40,6 +44,14 @@ export class OpenAIEmbeddings implements EmbeddingProvider {
 
 export function contentHash(text: string): string {
   return createHash('sha256').update(text).digest('hex');
+}
+
+/**
+ * Whether an embedding provider has credentials. Callers use this to skip
+ * semantic features cleanly instead of failing on every request.
+ */
+export function isEmbeddingConfigured(): boolean {
+  return Boolean(process.env.OPENAI_API_KEY);
 }
 
 export function createEmbeddingProvider(

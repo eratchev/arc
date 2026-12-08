@@ -2,8 +2,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 let authUser: { id: string } | null = { id: 'u1' };
 
-const { mockUpdateNode } = vi.hoisted(() => ({
+const { mockUpdateNode, mockSyncNodeEmbedding } = vi.hoisted(() => ({
   mockUpdateNode: vi.fn(),
+  mockSyncNodeEmbedding: vi.fn(),
+}));
+
+vi.mock('@/lib/search/embedNode', () => ({
+  syncNodeEmbedding: (...args: unknown[]) => mockSyncNodeEmbedding(...args),
 }));
 
 vi.mock('@/lib/graph/engine', () => ({
@@ -67,6 +72,21 @@ describe('PATCH /api/nodes/[id]', () => {
     );
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ node: updated });
+  });
+
+  it('refreshes the node embedding after a successful update', async () => {
+    const updated = { id: 'n1', title: 'New Title', type: 'concept' };
+    mockUpdateNode.mockResolvedValue(updated);
+
+    await PATCH(makeRequest({ title: 'New Title' }), makeContext('n1'));
+
+    expect(mockSyncNodeEmbedding).toHaveBeenCalledWith(expect.anything(), updated);
+  });
+
+  it('does not embed when the update fails', async () => {
+    mockUpdateNode.mockRejectedValue(new Error('DB down'));
+    await PATCH(makeRequest({ title: 'X' }), makeContext('n1'));
+    expect(mockSyncNodeEmbedding).not.toHaveBeenCalled();
   });
 
   it('handles partial update with only summary', async () => {
