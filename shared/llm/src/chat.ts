@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
+import { LLM_CLIENT_OPTIONS } from './config';
 
 export interface ChatOptions {
   provider?: 'claude' | 'openai';
@@ -19,7 +20,7 @@ export async function chat(
   const provider = options.provider ?? (process.env.LLM_PROVIDER as 'claude' | 'openai') ?? 'claude';
 
   if (provider === 'claude') {
-    const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+    const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, ...LLM_CLIENT_OPTIONS });
     const response = await client.messages.create({
       model: options.model ?? 'claude-sonnet-4-5-20250929',
       max_tokens: options.maxTokens ?? 4096,
@@ -31,7 +32,7 @@ export async function chat(
   }
 
   if (provider === 'openai') {
-    const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+    const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, ...LLM_CLIENT_OPTIONS });
     const response = await client.chat.completions.create({
       model: options.model ?? 'gpt-4o',
       max_tokens: options.maxTokens ?? 4096,

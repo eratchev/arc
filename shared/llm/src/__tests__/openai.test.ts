@@ -10,7 +10,9 @@ vi.mock('openai', () => {
   };
 });
 
+import OpenAI from 'openai';
 import { OpenAIEvaluator } from '../openai';
+import { LLM_REQUEST_TIMEOUT_MS, LLM_MAX_RETRIES } from '../config';
 
 const validJson = JSON.stringify({
   overall_score: 75,
@@ -43,6 +45,13 @@ describe('OpenAIEvaluator', () => {
     delete process.env.OPENAI_API_KEY;
   });
 
+  it('configures an explicit request timeout and retry budget', () => {
+    new OpenAIEvaluator('test-key');
+    expect(OpenAI).toHaveBeenCalledWith(
+      expect.objectContaining({ timeout: LLM_REQUEST_TIMEOUT_MS, maxRetries: LLM_MAX_RETRIES }),
+    );
+  });
+
   it('constructs with an explicit API key', () => {
     expect(() => new OpenAIEvaluator('test-key')).not.toThrow();
   });
@@ -64,7 +73,8 @@ describe('OpenAIEvaluator', () => {
     const evaluator = new OpenAIEvaluator('test-key');
     const result = await evaluator.evaluate(prompt, response);
 
-    expect(result.overall_score).toBe(75);
+    // Derived server-side from the dimension scores, not the LLM's 75
+    expect(result.overall_score).toBe(70);
     expect(result.raw_response).toBe(validJson);
   });
 
@@ -79,9 +89,9 @@ describe('OpenAIEvaluator', () => {
 
   it('throws when scores are invalid', async () => {
     const badJson = JSON.stringify({
-      overall_score: -5,
+      overall_score: 75,
       component_score: 80,
-      scaling_score: 70,
+      scaling_score: -5,
       reliability_score: 65,
       tradeoff_score: 60,
       components_found: [],

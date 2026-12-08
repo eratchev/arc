@@ -8,6 +8,7 @@ import type {
 } from './types';
 import { SYSTEM_PROMPT, buildEvaluationPrompt } from './prompt';
 import { parseEvaluationResponse, validateScores } from './parse';
+import { LLM_CLIENT_OPTIONS } from './config';
 
 const MODEL = 'gpt-4o';
 const MAX_TOKENS = 4096;
@@ -25,7 +26,7 @@ export class OpenAIEvaluator implements EvaluatorProvider {
         'OPENAI_API_KEY is required. Pass it explicitly or set the environment variable.',
       );
     }
-    this.client = new OpenAI({ apiKey: key });
+    this.client = new OpenAI({ apiKey: key, ...LLM_CLIENT_OPTIONS });
   }
 
   async evaluate(

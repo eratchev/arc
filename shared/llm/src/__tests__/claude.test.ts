@@ -10,7 +10,9 @@ vi.mock('@anthropic-ai/sdk', () => {
   };
 });
 
+import Anthropic from '@anthropic-ai/sdk';
 import { ClaudeEvaluator } from '../claude';
+import { LLM_REQUEST_TIMEOUT_MS, LLM_MAX_RETRIES } from '../config';
 
 const validJson = JSON.stringify({
   overall_score: 75,
@@ -43,6 +45,13 @@ describe('ClaudeEvaluator', () => {
     delete process.env.ANTHROPIC_API_KEY;
   });
 
+  it('configures an explicit request timeout and retry budget', () => {
+    new ClaudeEvaluator('test-key');
+    expect(Anthropic).toHaveBeenCalledWith(
+      expect.objectContaining({ timeout: LLM_REQUEST_TIMEOUT_MS, maxRetries: LLM_MAX_RETRIES }),
+    );
+  });
+
   it('constructs with an explicit API key', () => {
     expect(() => new ClaudeEvaluator('test-key')).not.toThrow();
   });
@@ -64,7 +73,8 @@ describe('ClaudeEvaluator', () => {
     const evaluator = new ClaudeEvaluator('test-key');
     const result = await evaluator.evaluate(prompt, response);
 
-    expect(result.overall_score).toBe(75);
+    // Derived server-side from the dimension scores, not the LLM's 75
+    expect(result.overall_score).toBe(70);
     expect(result.component_score).toBe(80);
     expect(result.components_found).toEqual(['cache']);
     expect(result.raw_response).toBe(validJson);
@@ -79,8 +89,8 @@ describe('ClaudeEvaluator', () => {
 
   it('throws when scores are invalid', async () => {
     const badJson = JSON.stringify({
-      overall_score: 150,
-      component_score: 80,
+      overall_score: 75,
+      component_score: 150,
       scaling_score: 70,
       reliability_score: 65,
       tradeoff_score: 60,

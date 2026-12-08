@@ -19,7 +19,10 @@ vi.mock('openai', () => {
   };
 });
 
+import Anthropic from '@anthropic-ai/sdk';
+import OpenAI from 'openai';
 import { chat } from '../chat';
+import { LLM_REQUEST_TIMEOUT_MS, LLM_MAX_RETRIES } from '../config';
 
 describe('chat', () => {
   beforeEach(() => {
@@ -72,5 +75,17 @@ describe('chat', () => {
 
     const result = await chat('system', 'user');
     expect(result).toBe('');
+  });
+
+  it('configures an explicit timeout and retry budget on both clients', async () => {
+    mockAnthropicCreate.mockResolvedValue({ content: [{ type: 'text', text: 'x' }] });
+    mockOpenAICreate.mockResolvedValue({ choices: [{ message: { content: 'x' } }] });
+
+    await chat('system', 'user', { provider: 'claude' });
+    await chat('system', 'user', { provider: 'openai' });
+
+    const expected = expect.objectContaining({ timeout: LLM_REQUEST_TIMEOUT_MS, maxRetries: LLM_MAX_RETRIES });
+    expect(Anthropic).toHaveBeenCalledWith(expected);
+    expect(OpenAI).toHaveBeenCalledWith(expected);
   });
 });
