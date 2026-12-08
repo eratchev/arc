@@ -1,3 +1,9 @@
+-- REFERENCE ONLY -- NOT APPLIED BY `npm run db:migrate`.
+-- Original hand-written schema design, kept for history. drizzle-kit only runs
+-- migrations listed in ../meta/_journal.json (0000_fancy_arachne +
+-- 0006_rls_and_search_hardening, which carries this file's RLS policies,
+-- triggers and search functions forward with security fixes).
+--
 -- Initial schema for SDS + MOS + Core
 -- Run against Supabase Postgres
 
